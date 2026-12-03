@@ -45,11 +45,12 @@ function dueLabel(due) {
 const URG_WORDS = { critical: 1, urgent: 1, high: 2, normal: 3, medium: 3, low: 4 };
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-const KEY_AHEAD = '(?=\\s*(?:\\||\\n|$|[,;]?\\s*(?:urgency|priority|due(?:\\s*date)?|category|cat|company|client)\\s*[:=]))';
+const KEY_AHEAD = '(?=\\s*(?:\\||\\n|$|[,;]?\\s*(?:urgency|priority|due(?:\\s*date)?|category|cat|company|client)\\s*[:=]|[,;]?\\s+(?:urgency|priority)\\b|[,;]?\\s+(?:critical|urgent|high|normal|medium|low)[\\s-]+priority\\b))';
 const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function parseDue(raw) {
-  const v = raw.toLowerCase().replace(/[.,;]+$/, '').trim();
+  const v = raw.toLowerCase().replace(/[.,;]+$/, '').trim()
+    .replace(/^(?:this coming|coming|this|on|by|for)\s+(?=\S)/, '').replace(/^the\s+/, '');
   const today = todayStr();
   if (/^(no|none|n\/a|-|no ?date|no due( date)?|someday)$/.test(v)) return '';
   if (v === 'today' || v === 'tonight') return today;
@@ -64,6 +65,11 @@ function parseDue(raw) {
     return addDays(today, ((target - now + 7) % 7) || 7);
   }
   if ((m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/))) return v;
+  if ((m = v.match(/^(\d{1,2})(?:st|nd|rd|th)$/))) {            // "the 15th" -> next 15th
+    const d = parseDay(today); let s = iso(new Date(d.getFullYear(), d.getMonth(), Number(m[1])));
+    if (s < today) s = iso(new Date(d.getFullYear(), d.getMonth() + 1, Number(m[1])));
+    return Number(m[1]) <= 31 ? s : undefined;
+  }
   const build = (y, mo, d) => {
     if (mo < 1 || mo > 12 || d < 1 || d > 31) return undefined;
     let year = y ? (y < 100 ? 2000 + y : y) : parseDay(today).getFullYear();
@@ -84,11 +90,24 @@ function parseQuick(raw) {
   const out = { found: false };
   const take = (re, fn) => { text = text.replace(re, (...a) => { const r = fn(...a); if (r === null) return a[0]; out.found = true; return r; }); };
 
-  take(/(^|[\s|,;(-])(?:urgency|priority|urg)\s*[:=]\s*(critical|urgent|high|normal|medium|low)\b/gi,
+  // "urgency: high", "priority high", "priority would be high", "high priority"
+  const LINK = '(?:\\s*[:=]\\s*|\\s+(?:(?:would|should|will|to) be\\s+|is\\s+|of\\s+|level\\s+)?)';
+  take(new RegExp('(^|[\\s|,;(-])(?:urgency|priority|urg)' + LINK + '(critical|urgent|high|normal|medium|low)\\b', 'gi'),
+    (m, pre, w) => { out.urgency = URG_WORDS[w.toLowerCase()]; return pre; });
+  if (!out.urgency) take(/(^|[\s|,;(-])(critical|urgent|high|normal|medium|low)[\s-]+(?:priority|urgency)\b/gi,
     (m, pre, w) => { out.urgency = URG_WORDS[w.toLowerCase()]; return pre; });
 
-  take(new RegExp('(^|[\\s|,;(-])due(?:\\s*date)?\\s*[:=]\\s*([^|\\n]+?)' + KEY_AHEAD, 'gi'),
-    (m, pre, v) => { const d = parseDue(v); if (d === undefined) return null; out.due = d; return pre; });
+  // "due: friday", "due friday", "due date would be this coming Saturday", "due by 12/20"
+  const DUE_LINK = '(?:\\s*[:=]\\s*|\\s+(?:(?:would|should|will) be\\s+|is\\s+|on\\s+|by\\s+)?)';
+  take(new RegExp('(^|[\\s|,;(-])due(?:\\s*date)?' + DUE_LINK + '([^|\\n]+?)' + KEY_AHEAD, 'gi'),
+    (m, pre, v) => {
+      const words = v.trim().split(/\s+/);
+      for (let k = Math.min(words.length, 5); k >= 1; k--) {     // longest date phrase wins, rest stays in the text
+        const d = parseDue(words.slice(0, k).join(' '));
+        if (d !== undefined) { out.due = d; return pre + words.slice(k).join(' ') + (k < words.length ? ' ' : ''); }
+      }
+      return null;
+    });
 
   take(new RegExp('(^|[\\s|,;(-])(?:company|client)\\s*[:=]\\s*([^|\\n,;]+?)' + KEY_AHEAD, 'gi'),
     (m, pre, v) => { out.company = v.trim(); return pre; });
@@ -281,7 +300,10 @@ function render() {
   let html;
   if (!list.length) {
     const [h, p] = EMPTY[state.view];
-    html = `<div class="empty"><b>${h}</b>${p}</div>`;
+    const open = state.tasks.filter(t => t.status === 'open' && (state.filter === 'all' || t.category === state.filter)).length;
+    const more = state.view !== 'all' && state.view !== 'done' && open
+      ? `<button class="btn more-btn" data-goto="all">See all ${open} open task${open === 1 ? '' : 's'}</button>` : '';
+    html = `<div class="empty"><b>${h}</b>${p}${more}</div>`;
   } else if (state.view === 'today') {
     const top = list.filter(t => t.top3);
     const rest = list.filter(t => !t.top3);
@@ -466,6 +488,7 @@ function saveEditor() {
   const top3Count = state.tasks.filter(x => x.top3 && x.status === 'open' && x.id !== editingId).length;
   if (fields.top3 && top3Count >= TOP3_MAX) { toast('Top 3 is full — remove one first'); return; }
 
+  const wasNew = !editingId;
   if (editingId) updateTask(editingId, fields);
   else {
     const nt = newTask(fields);
@@ -474,6 +497,13 @@ function saveEditor() {
   }
   closeOverlay($('#editor'));
   render();
+  if (wasNew) {
+    const saved = state.tasks[state.tasks.length - 1];
+    if (!tasksForView(state.view).includes(saved)) {
+      const where = saved.due_date && saved.due_date > todayStr() ? 'Upcoming' : 'All';
+      toast(`Saved — find it under ${where}`);
+    }
+  }
 }
 
 $('#fUrgency').addEventListener('click', e => {
@@ -594,6 +624,8 @@ $('#sortSelect').addEventListener('change', e => {
   render();
 });
 $('#list').addEventListener('click', e => {
+  const g = e.target.closest('[data-goto]');
+  if (g) { state.view = g.dataset.goto; Store.save('ui.view', state.view); render(); return; }
   const s = e.target.closest('[data-star]');
   if (s) toggleTop3(s.dataset.star);
 });

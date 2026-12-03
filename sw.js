@@ -1,5 +1,5 @@
 // Network-first: always try to get the newest app files, fall back to the saved copy.
-const CACHE = 'tasks-v4';
+const CACHE = 'tasks-v5';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.json', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

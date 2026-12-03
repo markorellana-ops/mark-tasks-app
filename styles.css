@@ -261,3 +261,4 @@ h1 { font-size: 32px; margin: 0; letter-spacing: -.02em; }
 .lock-shake { animation: shake .3s; }
 @keyframes shake { 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
 .link.small { font-size: 15px; color: var(--muted); margin-top: 6px; }
+.more-btn { display: inline-block; margin-top: 16px; }
