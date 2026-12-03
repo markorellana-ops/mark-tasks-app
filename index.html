@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Tasks</title>
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Tasks">
+  <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="robots" content="noindex, nofollow">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="top-row">
+      <h1 id="viewTitle">Today</h1>
+      <div class="top-actions">
+        <label class="sort-btn" aria-label="Sort">
+          <span id="sortLabel">Smart</span>
+          <select id="sortSelect">
+            <option value="smart">Smart sort</option>
+            <option value="due">Due date</option>
+            <option value="urgency">Urgency</option>
+            <option value="category">Category</option>
+          </select>
+        </label>
+        <button class="icon-btn" id="settingsBtn" aria-label="Settings">⚙︎</button>
+      </div>
+    </div>
+    <nav class="chips" id="chips" aria-label="Categories"></nav>
+  </header>
+
+  <main id="list" class="list"></main>
+
+  <button class="fab" id="addBtn" aria-label="Add task">+</button>
+
+  <nav class="tabs" id="tabs">
+    <button data-view="today" class="active">Today</button>
+    <button data-view="upcoming">Upcoming</button>
+    <button data-view="overdue">Overdue</button>
+    <button data-view="all">All</button>
+    <button data-view="done">Done</button>
+  </nav>
+
+  <!-- Task editor -->
+  <div class="overlay" id="editor" hidden>
+    <div class="sheet tall">
+      <div class="sheet-head">
+        <button class="link" data-close>Cancel</button>
+        <strong id="editorTitle">New Task</strong>
+        <button class="link bold" id="saveBtn">Save</button>
+      </div>
+      <form id="taskForm" class="form" autocomplete="off">
+        <textarea id="fTitle" rows="2" placeholder="What needs to be done?  (tap 🎤 on keyboard to speak)" required></textarea>
+
+        <label class="field-label">Urgency</label>
+        <div class="seg" id="fUrgency">
+          <button type="button" data-u="1" class="u1">Critical</button>
+          <button type="button" data-u="2" class="u2">High</button>
+          <button type="button" data-u="3" class="u3">Normal</button>
+          <button type="button" data-u="4" class="u4">Low</button>
+        </div>
+
+        <div class="grid2">
+          <div>
+            <label class="field-label" for="fCategory">Category</label>
+            <select id="fCategory"></select>
+          </div>
+          <div>
+            <label class="field-label" for="fDue">Due date</label>
+            <input type="date" id="fDue">
+          </div>
+        </div>
+
+        <div id="companyWrap" hidden>
+          <label class="field-label" for="fCompany">Company</label>
+          <input type="text" id="fCompany" placeholder="Client company name">
+        </div>
+
+        <label class="field-label" for="fNotes">Notes</label>
+        <textarea id="fNotes" rows="3" placeholder="Details (optional)"></textarea>
+
+        <div class="grid2">
+          <div>
+            <label class="field-label" for="fInput">Input date</label>
+            <input type="date" id="fInput">
+          </div>
+          <div>
+            <label class="field-label">Top 3 today</label>
+            <button type="button" class="toggle" id="fTop3" aria-pressed="false">☆ Add to Top 3</button>
+          </div>
+        </div>
+
+        <div class="editor-actions" id="editorActions">
+          <button type="button" class="btn" id="doneToggleBtn">Mark done</button>
+          <button type="button" class="btn danger" id="deleteBtn">Delete</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Snooze -->
+  <div class="overlay" id="snooze" hidden>
+    <div class="sheet">
+      <p class="sheet-caption" id="snoozeCaption">Snooze until…</p>
+      <button class="btn block" data-snooze="1">Tomorrow</button>
+      <button class="btn block" data-snooze="7">In a week</button>
+      <button class="btn block muted" data-close>Cancel</button>
+    </div>
+  </div>
+
+  <!-- Settings -->
+  <div class="overlay" id="settings" hidden>
+    <div class="sheet tall">
+      <div class="sheet-head">
+        <span></span><strong>Categories</strong>
+        <button class="link bold" data-close>Done</button>
+      </div>
+      <ul class="cat-list" id="catList"></ul>
+      <form class="cat-add" id="catAdd">
+        <input type="text" id="catInput" placeholder="New category" maxlength="30">
+        <button class="btn" type="submit">Add</button>
+      </form>
+      <p class="hint">Tasks in Clients show a Company field.</p>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
