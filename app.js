@@ -169,6 +169,7 @@ function updateTask(id, changes) {
   if (!t) return;
   Object.assign(t, changes, { updated_at: new Date().toISOString() });
   persistTasks();
+  queueOp({ type: 'upsert', task: { ...t } });
 }
 
 /* ---------- Sorting ---------- */
@@ -466,7 +467,11 @@ function saveEditor() {
   if (fields.top3 && top3Count >= TOP3_MAX) { toast('Top 3 is full — remove one first'); return; }
 
   if (editingId) updateTask(editingId, fields);
-  else { state.tasks.push(newTask(fields)); persistTasks(); }
+  else {
+    const nt = newTask(fields);
+    state.tasks.push(nt); persistTasks();
+    queueOp({ type: 'upsert', task: { ...nt } });
+  }
   closeOverlay($('#editor'));
   render();
 }
@@ -532,6 +537,7 @@ $('#deleteBtn').addEventListener('click', () => {
   if (!confirm('Delete this task?')) return;
   state.tasks = state.tasks.filter(t => t.id !== editingId);
   persistTasks();
+  queueOp({ type: 'delete', id: editingId });
   closeOverlay($('#editor'));
   toast('Task deleted');
   render();
@@ -545,7 +551,7 @@ function renderCategories() {
       <button class="remove" data-remove="${i}">Remove</button></li>`;
   }).join('');
 }
-$('#settingsBtn').addEventListener('click', () => { renderCategories(); openOverlay($('#settings')); });
+$('#settingsBtn').addEventListener('click', () => { renderCategories(); renderCloudSettings(); openOverlay($('#settings')); });
 $('#catList').addEventListener('click', e => {
   const b = e.target.closest('[data-remove]');
   if (!b) return;
@@ -555,7 +561,7 @@ $('#catList').addEventListener('click', e => {
   if (n && !confirm(`${n} open task(s) use “${c}”. They keep the label. Remove anyway?`)) return;
   state.categories = state.categories.filter(x => x !== c);
   if (state.filter === c) state.filter = 'all';
-  persistCategories(); renderCategories(); render();
+  persistCategories(); queueOp({ type: 'categories', list: state.categories.slice() }); renderCategories(); render();
 });
 $('#catAdd').addEventListener('submit', e => {
   e.preventDefault();
@@ -564,7 +570,7 @@ $('#catAdd').addEventListener('submit', e => {
   if (state.categories.some(c => c.toLowerCase() === v.toLowerCase())) { toast('Already exists'); return; }
   state.categories.push(v);
   $('#catInput').value = '';
-  persistCategories(); renderCategories(); render();
+  persistCategories(); queueOp({ type: 'categories', list: state.categories.slice() }); renderCategories(); render();
 });
 
 /* ---------- Header / tabs ---------- */
@@ -593,8 +599,7 @@ $('#list').addEventListener('click', e => {
 });
 $('#addBtn').addEventListener('click', () => openEditor(null));
 
-/* Re-render when the app comes back to the foreground (dates may have changed). */
-document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+
 
 /* Ask the browser to keep our data (helps against iOS clearing storage). */
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -603,4 +608,268 @@ if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 }
 
-render();
+
+/* ============================================================
+   Google Sheet sync + PIN lock  (Phase 2)
+   ============================================================ */
+const LOCK_AFTER_MS = 5 * 60 * 1000;      // lock again after 5 minutes in the background
+const Cloud = {
+  mode: Store.load('cfg.mode', ''),       // 'cloud' | 'local' | '' (not chosen yet)
+  url: Store.load('cfg.url', ''),
+  sheetUrl: Store.load('cfg.sheetUrl', ''),
+  pinLen: Store.load('cfg.pinLen', 0),
+  queue: Store.load('sync.queue', []),
+  token: null, inflight: false, timer: null, hiddenAt: 0, lastSync: null,
+};
+const saveQueue = () => Store.save('sync.queue', Cloud.queue);
+
+async function api(body) {
+  const res = await fetch(Cloud.url, {
+    method: 'POST', redirect: 'follow',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // "simple" request: no CORS preflight
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error('http ' + res.status);
+  return res.json();
+}
+
+function queueOp(op) {
+  if (Cloud.mode !== 'cloud') return;
+  if (op.type === 'upsert') Cloud.queue = Cloud.queue.filter(o => !(o.type === 'upsert' && o.task.id === op.task.id));
+  if (op.type === 'delete') Cloud.queue = Cloud.queue.filter(o => !(o.type === 'upsert' && o.task.id === op.id));
+  if (op.type === 'categories') Cloud.queue = Cloud.queue.filter(o => o.type !== 'categories');
+  Cloud.queue.push(op);
+  saveQueue();
+  setSyncStatus('saving');
+  scheduleSync(600);
+}
+function scheduleSync(ms) { clearTimeout(Cloud.timer); Cloud.timer = setTimeout(syncNow, ms); }
+
+function applyOps(ops) {
+  ops.forEach(op => {
+    if (op.type === 'upsert') {
+      const i = state.tasks.findIndex(t => t.id === op.task.id);
+      if (i >= 0) state.tasks[i] = { ...op.task }; else state.tasks.push({ ...op.task });
+    } else if (op.type === 'delete') {
+      state.tasks = state.tasks.filter(t => t.id !== op.id);
+    } else if (op.type === 'categories') {
+      state.categories = op.list.slice();
+    }
+  });
+}
+
+async function syncNow() {
+  if (Cloud.mode !== 'cloud' || !Cloud.token) return;
+  if (Cloud.inflight) { scheduleSync(800); return; }
+  Cloud.inflight = true;
+  const sending = Cloud.queue.slice();
+  if (sending.length) setSyncStatus('saving');
+  try {
+    const r = await api({ action: 'sync', token: Cloud.token, ops: sending });
+    if (!r.ok) {
+      if (r.error === 'locked') { lockApp('Session ended — enter your PIN'); return; }
+      throw new Error(r.error);
+    }
+    Cloud.queue = Cloud.queue.filter(o => !sending.includes(o));
+    saveQueue();
+    state.tasks = r.tasks;
+    state.categories = r.categories;
+    applyOps(Cloud.queue);                 // keep changes made while this sync was running
+    persistTasks(); persistCategories();
+    if (r.sheetUrl) { Cloud.sheetUrl = r.sheetUrl; Store.save('cfg.sheetUrl', r.sheetUrl); }
+    Cloud.lastSync = new Date();
+    if (state.filter !== 'all' && !state.categories.includes(state.filter)) state.filter = 'all';
+    if ($('#editor').hidden && $('#snooze').hidden) render();
+    setSyncStatus(Cloud.queue.length ? 'saving' : 'saved');
+    if (Cloud.queue.length) scheduleSync(300);
+  } catch (e) {
+    setSyncStatus('offline');
+    scheduleSync(15000);
+  } finally {
+    Cloud.inflight = false;
+  }
+}
+
+let syncDotTimer;
+function setSyncStatus(s) {
+  const el = $('#syncDot');
+  el.hidden = Cloud.mode !== 'cloud';
+  el.classList.toggle('offline', s === 'offline');
+  el.textContent = { saving: 'Saving…', saved: '✓ Saved', offline: 'Offline · will retry' }[s] || '';
+  clearTimeout(syncDotTimer);
+  if (s === 'saved') syncDotTimer = setTimeout(() => (el.textContent = ''), 2500);
+}
+
+/* ---------- Lock screen ---------- */
+function lockApp(msg) {
+  Cloud.token = null;
+  clearTimeout(Cloud.timer);
+  document.querySelectorAll('.overlay').forEach(o => (o.hidden = true));
+  $('#list').innerHTML = '';
+  $('#lockMsg').textContent = msg || 'Enter your PIN';
+  $('#lockPin').value = '';
+  $('#lock').hidden = false;
+  setTimeout(() => $('#lockPin').focus(), 100);
+}
+
+function shake(el) { el.classList.remove('lock-shake'); void el.offsetWidth; el.classList.add('lock-shake'); }
+
+function loginError(r) {
+  if (r.error === 'wrong_pin') return `Wrong PIN — ${r.triesLeft} ${r.triesLeft === 1 ? 'try' : 'tries'} left`;
+  if (r.error === 'too_many') return `Too many tries. Wait ${r.retryMinutes} min and try again.`;
+  if (r.error === 'pin_format') return 'PIN must be 4–8 numbers.';
+  if (r.error === 'not_setup') return 'This Sheet has no PIN yet. Disconnect and connect again.';
+  return 'Something went wrong: ' + r.error;
+}
+
+let unlocking = false;
+async function tryUnlock() {
+  const pin = $('#lockPin').value.trim();
+  if (!pin || unlocking) return;
+  unlocking = true;
+  $('#unlockBtn').textContent = 'Checking…';
+  try {
+    const r = await api({ action: 'login', pin });
+    if (r.ok) {
+      Cloud.token = r.token;
+      if (pin.length !== Cloud.pinLen) { Cloud.pinLen = pin.length; Store.save('cfg.pinLen', pin.length); }
+      $('#lock').hidden = true;
+      render();
+      syncNow();
+    } else {
+      $('#lockMsg').textContent = loginError(r);
+      $('#lockPin').value = '';
+      shake($('#lockPin'));
+    }
+  } catch (e) {
+    $('#lockMsg').textContent = "Can't reach Google — check your internet.";
+  } finally {
+    unlocking = false;
+    $('#unlockBtn').textContent = 'Unlock';
+  }
+}
+$('#lockForm').addEventListener('submit', e => { e.preventDefault(); tryUnlock(); });
+$('#lockPin').addEventListener('input', () => {
+  if (Cloud.pinLen && $('#lockPin').value.length === Cloud.pinLen) tryUnlock();
+});
+
+/* ---------- First-time connect ---------- */
+let sheetIsNew = null;   // true when this Sheet has no PIN yet (first device)
+function showSetup() {
+  document.querySelectorAll('.overlay').forEach(o => (o.hidden = true));
+  $('#setupMsg').textContent = '';
+  $('#setupUrl').value = Cloud.url || '';
+  $('#setupPin').value = $('#setupPin2').value = '';
+  $('#setup').hidden = false;
+  if (Cloud.url) checkSheet();
+}
+const validUrl = u => /^https:\/\/script\.google\.com\/(a\/[^/]+\/)?macros\/s\/[\w-]+\/exec\/?$/.test(u);
+
+async function checkSheet() {
+  const url = $('#setupUrl').value.trim();
+  sheetIsNew = null;
+  $('#setupPin2Wrap').hidden = false;
+  $('#setupPinLabel').textContent = 'Create a PIN (4–8 numbers)';
+  if (!validUrl(url)) return;
+  try {
+    const res = await fetch(url, { redirect: 'follow' });
+    const r = await res.json();
+    if (r.app !== 'MarkTasks') throw new Error('not ours');
+    sheetIsNew = !r.ready;
+    if (!sheetIsNew) {
+      $('#setupPin2Wrap').hidden = true;
+      $('#setupPinLabel').textContent = 'Enter your PIN';
+    }
+    $('#setupMsg').textContent = '';
+  } catch (e) {
+    $('#setupMsg').textContent = "Couldn't open that link. Check it was copied fully and the deployment is set to “Anyone”.";
+  }
+}
+$('#setupUrl').addEventListener('change', checkSheet);
+$('#setupUrl').addEventListener('paste', () => setTimeout(checkSheet, 50));
+
+$('#setupForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const url = $('#setupUrl').value.trim();
+  const pin = $('#setupPin').value.trim();
+  const msg = $('#setupMsg');
+  if (!validUrl(url)) { msg.textContent = 'That link should start with https://script.google.com/macros/s/ and end with /exec'; return; }
+  if (!/^\d{4,8}$/.test(pin)) { msg.textContent = 'PIN must be 4–8 numbers.'; return; }
+  if (sheetIsNew !== false && pin !== $('#setupPin2').value.trim()) { msg.textContent = "The two PINs don't match."; return; }
+
+  $('#setupBtn').textContent = 'Connecting…';
+  Cloud.url = url;
+  try {
+    const r = await api({ action: 'setup', pin });
+    if (!r.ok) { msg.textContent = loginError(r); return; }
+    Cloud.mode = 'cloud';
+    Cloud.token = r.token;
+    Cloud.pinLen = pin.length;
+    Cloud.sheetUrl = r.sheetUrl || '';
+    Store.save('cfg.mode', 'cloud'); Store.save('cfg.url', url);
+    Store.save('cfg.pinLen', pin.length); Store.save('cfg.sheetUrl', Cloud.sheetUrl);
+
+    // Move everything already on this device into the Sheet (newest change wins on the Sheet side).
+    Cloud.queue = state.tasks.map(t => ({ type: 'upsert', task: { ...t } }));
+    if (sheetIsNew) Cloud.queue.push({ type: 'categories', list: state.categories.slice() });
+    saveQueue();
+
+    $('#setup').hidden = true;
+    render();
+    toast(state.tasks.length ? `Connected — moving ${state.tasks.length} task(s) to your Sheet` : 'Connected to your Google Sheet');
+    syncNow();
+  } catch (err) {
+    msg.textContent = "Can't reach that link. Check your internet and that the deployment is set to “Anyone”.";
+  } finally {
+    $('#setupBtn').textContent = 'Connect';
+  }
+});
+$('#setupLater').addEventListener('click', () => {
+  Cloud.mode = 'local'; Store.save('cfg.mode', 'local');
+  $('#setup').hidden = true;
+  render();
+});
+
+/* ---------- Settings: Google Sheet section ---------- */
+function renderCloudSettings() {
+  const on = Cloud.mode === 'cloud';
+  $('#cloudOn').hidden = !on;
+  $('#cloudOff').hidden = on;
+  if (on) {
+    const when = Cloud.lastSync ? Cloud.lastSync.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '—';
+    const pending = Cloud.queue.length ? ` · ${Cloud.queue.length} change(s) waiting` : '';
+    $('#cloudStatus').textContent = `Connected · last synced ${when}${pending}`;
+    $('#openSheetBtn').href = Cloud.sheetUrl || 'https://docs.google.com/spreadsheets/';
+  }
+}
+$('#syncNowBtn').addEventListener('click', async () => { await syncNow(); renderCloudSettings(); toast('Synced'); });
+$('#lockNowBtn').addEventListener('click', () => lockApp());
+$('#connectBtn').addEventListener('click', showSetup);
+$('#disconnectBtn').addEventListener('click', () => {
+  const waiting = Cloud.queue.length ? `\n\n${Cloud.queue.length} change(s) have not reached the Sheet yet and will stay on this device only.` : '';
+  if (!confirm('Disconnect this device from your Google Sheet? Your tasks stay safe in the Sheet.' + waiting)) return;
+  Cloud.mode = 'local'; Cloud.token = null; Cloud.queue = [];
+  Store.save('cfg.mode', 'local'); saveQueue();
+  closeOverlay($('#settings'));
+  setSyncStatus('');
+  render();
+});
+
+/* ---------- App lifecycle ---------- */
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { Cloud.hiddenAt = Date.now(); return; }
+  if (Cloud.mode === 'cloud' && Cloud.token && Date.now() - Cloud.hiddenAt > LOCK_AFTER_MS && Cloud.hiddenAt) {
+    lockApp();
+    return;
+  }
+  if (Cloud.token) syncNow();             // pick up changes made on other devices
+  if ($('#lock').hidden) render();        // dates may have changed
+});
+window.addEventListener('online', () => { if (Cloud.token) syncNow(); });
+
+function init() {
+  if (Cloud.mode === 'cloud') lockApp();
+  else if (Cloud.mode === 'local') render();
+  else { render(); showSetup(); }
+}
+init();

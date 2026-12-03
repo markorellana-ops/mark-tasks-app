@@ -19,7 +19,7 @@
 <body>
   <header class="top">
     <div class="top-row">
-      <h1 id="viewTitle">Today</h1>
+      <div class="title-wrap"><h1 id="viewTitle">Today</h1><span class="sync-dot" id="syncDot" hidden></span></div>
       <div class="top-actions">
         <label class="sort-btn" aria-label="Sort">
           <span id="sortLabel">Smart</span>
@@ -122,15 +122,65 @@
   <div class="overlay" id="settings" hidden>
     <div class="sheet tall">
       <div class="sheet-head">
-        <span></span><strong>Categories</strong>
+        <span></span><strong>Settings</strong>
         <button class="link bold" data-close>Done</button>
       </div>
+      <div class="sheet-section" style="margin-top:4px">Categories</div>
       <ul class="cat-list" id="catList"></ul>
       <form class="cat-add" id="catAdd">
         <input type="text" id="catInput" placeholder="New category" maxlength="30">
         <button class="btn" type="submit">Add</button>
       </form>
       <p class="hint">Tasks in Clients show a Company field.</p>
+
+      <div class="sheet-section">Google Sheet</div>
+      <div id="cloudOn" hidden>
+        <p class="hint" id="cloudStatus">Connected.</p>
+        <div class="grid2">
+          <button class="btn" id="syncNowBtn" type="button">Sync now</button>
+          <button class="btn" id="lockNowBtn" type="button">Lock now</button>
+        </div>
+        <a class="btn block center" id="openSheetBtn" target="_blank" rel="noopener">Open my Google Sheet</a>
+        <button class="btn block muted" id="disconnectBtn" type="button">Disconnect this device</button>
+      </div>
+      <div id="cloudOff" hidden>
+        <p class="hint">Tasks are only on this device right now.</p>
+        <button class="btn block" id="connectBtn" type="button">Connect Google Sheet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PIN lock -->
+  <div class="gate" id="lock" hidden>
+    <div class="gate-box">
+      <img src="icons/icon-192.png" class="gate-icon" alt="">
+      <h2>MarkTasks</h2>
+      <p class="gate-sub" id="lockMsg">Enter your PIN</p>
+      <form id="lockForm" autocomplete="off">
+        <input id="lockPin" class="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="PIN" aria-label="PIN">
+        <button class="btn primary block" type="submit" id="unlockBtn">Unlock</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- First-time connect -->
+  <div class="gate" id="setup" hidden>
+    <div class="gate-box">
+      <h2>Connect your Google Sheet</h2>
+      <p class="gate-sub">Do the <a href="setup.html" target="_blank" rel="noopener">5-minute setup guide</a> once. It gives you a link to paste here.</p>
+      <form id="setupForm" autocomplete="off">
+        <label class="field-label" for="setupUrl">Web app link from Google</label>
+        <input id="setupUrl" class="text" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocapitalize="off" autocorrect="off">
+        <label class="field-label" for="setupPin" id="setupPinLabel">Create a PIN (4–8 numbers)</label>
+        <input id="setupPin" class="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8">
+        <div id="setupPin2Wrap">
+          <label class="field-label" for="setupPin2">Type the PIN again</label>
+          <input id="setupPin2" class="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8">
+        </div>
+        <button class="btn primary block" type="submit" id="setupBtn">Connect</button>
+      </form>
+      <p class="gate-msg" id="setupMsg"></p>
+      <button class="link small" id="setupLater" type="button">Not now — keep tasks on this device only</button>
     </div>
   </div>
 

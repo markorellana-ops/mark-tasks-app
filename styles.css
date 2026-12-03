@@ -229,3 +229,35 @@ h1 { font-size: 32px; margin: 0; letter-spacing: -.02em; }
   color: var(--accent); text-decoration: none; font-size: 15px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+
+/* Sync + gates */
+.title-wrap { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.sync-dot { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.sync-dot.offline { color: var(--snooze); }
+.sheet-section {
+  font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
+  font-weight: 600; margin: 24px 4px 8px;
+}
+.btn.center { text-align: center; text-decoration: none; margin-top: 10px; }
+.btn.primary { background: var(--accent); color: #fff; }
+.gate {
+  position: fixed; inset: 0; z-index: 40; background: var(--bg); overflow-y: auto;
+  display: flex; align-items: center; justify-content: center;
+  padding: calc(var(--safe-t) + 24px) 20px calc(var(--safe-b) + 24px);
+}
+.gate-box { width: 100%; max-width: 380px; text-align: center; }
+.gate-box h2 { margin: 8px 0 6px; font-size: 26px; }
+.gate-icon { width: 76px; height: 76px; border-radius: 18px; }
+.gate-sub { color: var(--muted); margin: 0 0 18px; }
+.gate-sub a { color: var(--accent); }
+.gate form { text-align: left; display: flex; flex-direction: column; gap: 6px; }
+.gate input.pin, .gate input.text {
+  width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 13px 14px; font-size: 17px; -webkit-appearance: none; appearance: none;
+}
+.gate input.pin { text-align: center; font-size: 26px; letter-spacing: .4em; }
+.gate .btn.primary { margin-top: 12px; }
+.gate-msg { color: var(--u1); min-height: 1.4em; margin: 10px 0; font-size: 15px; }
+.lock-shake { animation: shake .3s; }
+@keyframes shake { 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
+.link.small { font-size: 15px; color: var(--muted); margin-top: 6px; }
