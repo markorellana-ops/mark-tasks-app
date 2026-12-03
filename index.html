@@ -57,7 +57,9 @@
         <button class="link bold" id="saveBtn">Save</button>
       </div>
       <form id="taskForm" class="form" autocomplete="off">
-        <textarea id="fTitle" rows="2" placeholder="What needs to be done?  (tap 🎤 on keyboard to speak)" required></textarea>
+        <textarea id="fTitle" rows="3" placeholder="Type or speak the task…  e.g. Call Acme about the roof, clients: urgency: high | due: friday" required></textarea>
+        <div class="parse-preview" id="parsePreview" hidden></div>
+        <p class="hint tight" id="parseHint">Shortcuts: <b>work:</b> (any category)&nbsp; <b>urgency: high</b>&nbsp; <b>due: friday</b>&nbsp; <b>company: Acme</b></p>
 
         <label class="field-label">Urgency</label>
         <div class="seg" id="fUrgency">
@@ -85,6 +87,7 @@
 
         <label class="field-label" for="fNotes">Notes</label>
         <textarea id="fNotes" rows="3" placeholder="Details (optional)"></textarea>
+        <div class="links" id="notesLinks" hidden></div>
 
         <div class="grid2">
           <div>

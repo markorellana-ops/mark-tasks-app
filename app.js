@@ -35,6 +35,103 @@ function dueLabel(due) {
   return { text: 'Due ' + date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), cls: '' };
 }
 
+/* ---------- Quick add: turn one typed message into task fields ----------
+   Free, on-device word rules (no AI). Recognises, anywhere in the text:
+     urgency: critical|urgent|high|normal|medium|low   (also "priority:")
+     due: today|tomorrow|no date|friday|next week|in 3 days|12/15|Dec 15
+     <category name>:   e.g. "work:"   (or "category: Work", or "#work")
+     company: Acme      (also "client:")
+   Text before the category word becomes the title; the rest becomes notes. */
+const URG_WORDS = { critical: 1, urgent: 1, high: 2, normal: 3, medium: 3, low: 4 };
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const KEY_AHEAD = '(?=\\s*(?:\\||\\n|$|[,;]?\\s*(?:urgency|priority|due(?:\\s*date)?|category|cat|company|client)\\s*[:=]))';
+const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function parseDue(raw) {
+  const v = raw.toLowerCase().replace(/[.,;]+$/, '').trim();
+  const today = todayStr();
+  if (/^(no|none|n\/a|-|no ?date|no due( date)?|someday)$/.test(v)) return '';
+  if (v === 'today' || v === 'tonight') return today;
+  if (v === 'tomorrow' || v === 'tmrw' || v === 'tmr') return addDays(today, 1);
+  if (v === 'next week') return addDays(today, 7);
+  let m;
+  if ((m = v.match(/^in (\d{1,3}) days?$/))) return addDays(today, Number(m[1]));
+  if ((m = v.match(/^in (\d{1,2}) weeks?$/))) return addDays(today, Number(m[1]) * 7);
+  if ((m = v.match(/^(?:next |this )?(sun|mon|tue|wed|thu|fri|sat)[a-z]*$/))) {
+    const target = WEEKDAYS.indexOf(m[1]);
+    const now = parseDay(today).getDay();
+    return addDays(today, ((target - now + 7) % 7) || 7);
+  }
+  if ((m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/))) return v;
+  const build = (y, mo, d) => {
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return undefined;
+    let year = y ? (y < 100 ? 2000 + y : y) : parseDay(today).getFullYear();
+    let s = iso(new Date(year, mo - 1, d));
+    if (!y && s < today) s = iso(new Date(year + 1, mo - 1, d));   // "12/1" already passed -> next year
+    return s;
+  };
+  if ((m = v.match(/^(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?$/))) return build(m[3] && Number(m[3]), Number(m[1]), Number(m[2]));
+  if ((m = v.match(/^([a-z]{3})[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?(?:,? (\d{4}))?$/)) && MONTHS.includes(m[1]))
+    return build(m[3] && Number(m[3]), MONTHS.indexOf(m[1]) + 1, Number(m[2]));
+  if ((m = v.match(/^(\d{1,2})(?:st|nd|rd|th)? ([a-z]{3})[a-z]*\.?(?:,? (\d{4}))?$/)) && MONTHS.includes(m[2]))
+    return build(m[3] && Number(m[3]), MONTHS.indexOf(m[2]) + 1, Number(m[1]));
+  return undefined;
+}
+
+function parseQuick(raw) {
+  let text = raw.replace(/\r/g, '');
+  const out = { found: false };
+  const take = (re, fn) => { text = text.replace(re, (...a) => { const r = fn(...a); if (r === null) return a[0]; out.found = true; return r; }); };
+
+  take(/(^|[\s|,;(-])(?:urgency|priority|urg)\s*[:=]\s*(critical|urgent|high|normal|medium|low)\b/gi,
+    (m, pre, w) => { out.urgency = URG_WORDS[w.toLowerCase()]; return pre; });
+
+  take(new RegExp('(^|[\\s|,;(-])due(?:\\s*date)?\\s*[:=]\\s*([^|\\n]+?)' + KEY_AHEAD, 'gi'),
+    (m, pre, v) => { const d = parseDue(v); if (d === undefined) return null; out.due = d; return pre; });
+
+  take(new RegExp('(^|[\\s|,;(-])(?:company|client)\\s*[:=]\\s*([^|\\n,;]+?)' + KEY_AHEAD, 'gi'),
+    (m, pre, v) => { out.company = v.trim(); return pre; });
+
+  const catNames = state.categories.slice().sort((a, b) => b.length - a.length);
+  const findCat = name => state.categories.find(c => c.toLowerCase() === name.trim().toLowerCase());
+  take(new RegExp('(^|[\\s|,;(-])(?:category|cat)\\s*[:=]\\s*([^|\\n,;]+?)' + KEY_AHEAD, 'gi'),
+    (m, pre, v) => { const c = findCat(v); if (!c) return null; out.category = c; return pre; });
+  if (!out.category && catNames.length) {
+    const alt = catNames.map(escRe).join('|');
+    take(new RegExp('(^|[\\s,;(])(?:(' + alt + ')\\s*:|#(' + alt + ')\\b)', 'i'),
+      (m, pre, a, b) => { out.category = findCat(a || b); return pre + '\u0000'; });
+  }
+
+  // Tidy leftovers: "|" separators, bullet dashes, empty lines.
+  const lines = text.split('\n')
+    .map(l => l.replace(/\s*\|\s*/g, ' ').trim().replace(/^[-•*–]+\s*/, '').trim())
+    .filter(l => l && !/^[-–•*|,;\s]+$/.test(l));
+  text = lines.join('\n');
+
+  const cut = text.indexOf('\u0000');
+  let title, notes;
+  if (cut > 0) {
+    title = text.slice(0, cut); notes = text.slice(cut + 1);
+  } else {
+    text = text.replace('\u0000', '');
+    const nl = text.indexOf('\n');
+    title = nl >= 0 ? text.slice(0, nl) : text;
+    notes = nl >= 0 ? text.slice(nl + 1) : '';
+    if (title.length > 100) {                         // one long line: first sentence is the title
+      const s = title.search(/[.!?]\s/);
+      if (s > 10) { notes = (title.slice(s + 1) + '\n' + notes).trim(); title = title.slice(0, s + 1); }
+    }
+    if (nl >= 0) out.found = true;
+  }
+  out.title = title.replace(/[\s,;:–-]+$/, '').trim();
+  out.notes = notes.replace(/^[\s,;:–-]+/, '').trim();
+  return out;
+}
+
+const URL_RE = /https?:\/\/[^\s<>"')]+/g;
+function linksIn(text) { return (text.match(URL_RE) || []).map(u => u.replace(/[.,;:!?]+$/, '')); }
+
 /* ---------- Storage ---------- */
 const Store = {
   load(key, fallback) {
@@ -141,6 +238,8 @@ function taskRow(t) {
   meta.push(`<span>${esc(t.category)}</span>`);
   if (t.company) meta.push(`<span>${esc(t.company)}</span>`);
   if (due) meta.push(`<span class="${due.cls}">${due.text}</span>`);
+  const nLinks = linksIn(t.notes).length;
+  if (nLinks) meta.push(`<span>🔗 ${nLinks}</span>`);
   if (t.status === 'done' && t.completed_at) {
     meta.push(`<span>Done ${new Date(t.completed_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>`);
   }
@@ -328,6 +427,10 @@ function openEditor(id) {
   setUrgencyUI(t.urgency);
   setTop3UI(t.top3);
   syncCompanyVisibility();
+  lastParse = {};
+  $('#parsePreview').hidden = true;
+  $('#parseHint').hidden = !!id;
+  renderLinks();
 
   $('#editorTitle').textContent = id ? 'Edit Task' : 'New Task';
   $('#editorActions').hidden = !id;
@@ -339,12 +442,19 @@ function openEditor(id) {
 }
 
 function saveEditor() {
-  const title = form.title.value.trim();
+  applyQuickParse();
+  const p = parseQuick(form.title.value);
+  let title = form.title.value.trim();
+  let notes = form.notes.value.trim();
+  if (p.found) {
+    title = p.title || title;
+    if (p.notes) notes = notes ? p.notes + '\n\n' + notes : p.notes;
+  }
   if (!title) { form.title.focus(); toast('Add a title first'); return; }
   const category = form.category.value;
   const fields = {
     title,
-    notes: form.notes.value.trim(),
+    notes,
     category,
     company: category === CLIENT_CATEGORY ? form.company.value.trim() : '',
     urgency: draft.urgency,
@@ -366,6 +476,50 @@ $('#fUrgency').addEventListener('click', e => {
   if (b) setUrgencyUI(Number(b.dataset.u));
 });
 form.top3.addEventListener('click', () => setTop3UI(!draft.top3));
+
+/* Quick add: fill fields live while typing. Only touches a field when its
+   keyword changes, so anything you set by hand afterwards is kept. */
+let lastParse = {};
+let parseTimer;
+function applyQuickParse() {
+  const p = parseQuick(form.title.value);
+  if (p.urgency && p.urgency !== lastParse.urgency) setUrgencyUI(p.urgency);
+  if (p.category && p.category !== lastParse.category) { form.category.value = p.category; syncCompanyVisibility(); }
+  if (p.due !== undefined && p.due !== lastParse.due) form.due.value = p.due;
+  if (p.company && p.company !== lastParse.company) {
+    form.company.value = p.company;
+    if (!p.category && form.category.value !== CLIENT_CATEGORY && state.categories.includes(CLIENT_CATEGORY)) {
+      form.category.value = CLIENT_CATEGORY;
+    }
+    syncCompanyVisibility();
+  }
+  lastParse = p;
+  renderLinks();
+
+  const prev = $('#parsePreview');
+  if (!p.found || !p.title) { prev.hidden = true; return; }
+  const tags = [];
+  if (p.category) tags.push(p.category);
+  if (p.urgency) tags.push(URG[p.urgency].label);
+  if (p.due !== undefined) tags.push(p.due ? 'Due ' + parseDay(p.due).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : 'No due date');
+  if (p.company) tags.push(p.company);
+  if (p.notes) tags.push('Rest → Notes');
+  prev.innerHTML = `Will save as: <b>${esc(p.title)}</b><br>${tags.map(x => `<span class="tag">${esc(x)}</span>`).join('')}`;
+  prev.hidden = false;
+}
+form.title.addEventListener('input', () => { clearTimeout(parseTimer); parseTimer = setTimeout(applyQuickParse, 200); });
+
+function renderLinks() {
+  const links = [...new Set(linksIn(form.notes.value + '\n' + (lastParse.notes || '')))];
+  const box = $('#notesLinks');
+  box.innerHTML = links.map(u => {
+    let label = u;
+    try { const x = new URL(u); label = x.hostname.replace(/^www\./, '') + (x.pathname.length > 1 ? x.pathname : ''); } catch {}
+    return `<a href="${esc(u)}" target="_blank" rel="noopener">🔗 ${esc(label)}</a>`;
+  }).join('');
+  box.hidden = !links.length;
+}
+form.notes.addEventListener('input', renderLinks);
 form.category.addEventListener('change', syncCompanyVisibility);
 $('#saveBtn').addEventListener('click', saveEditor);
 $('#taskForm').addEventListener('submit', e => { e.preventDefault(); saveEditor(); });
