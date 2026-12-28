@@ -26,7 +26,7 @@
     .note { background: var(--warn); border-left: 4px solid var(--warnline); border-radius: 10px; padding: 10px 12px; margin: 10px 0 0; font-size: 15px; }
     .tip { color: var(--muted); font-size: 15px; }
     code { font-family: ui-monospace, Menlo, monospace; font-size: 14px; background: var(--bg); padding: 1px 5px; border-radius: 5px; word-break: break-all; }
-    #copied { margin-left: 10px; color: var(--muted); font-size: 15px; }
+    .copied { margin-left: 10px; color: var(--muted); font-size: 15px; }
     h2 { font-size: 20px; margin: 32px 0 10px; }
   </style>
 </head>
@@ -50,7 +50,7 @@
     <li class="step">
       <h3>Paste the code</h3>
       <p>Click this button to copy the code:</p>
-      <button class="btn" id="copyBtn" type="button">Copy code</button><span id="copied"></span>
+      <button class="btn copy-code" type="button">Copy code</button><span class="copied"></span>
       <p>In the editor, select everything that's already there (<b class="ui">Ctrl/⌘ + A</b>), delete it, and paste (<b class="ui">Ctrl/⌘ + V</b>).</p>
       <p>Click the 💾 <b class="ui">Save</b> icon. If it asks for a project name, type <b>MarkTasks</b>.</p>
     </li>
@@ -90,24 +90,50 @@
     </li>
   </ol>
 
+  <h2 id="alert">Turn on the 7:00 AM alert</h2>
+  <p class="sub">Every morning a Google Calendar event lists your tasks for the day, and the Google Calendar app on your iPhone alerts you. If nothing is due, there's no alert.</p>
+  <ol>
+    <li class="step">
+      <h3>Paste the updated code</h3>
+      <p>Open your MarkTasks Sheet → <b class="ui">Extensions</b> → <b class="ui">Apps Script</b>. Click this button:</p>
+      <button class="btn copy-code" type="button">Copy code</button><span class="copied"></span>
+      <p>In the editor, select everything (<b class="ui">Ctrl/⌘ + A</b>), paste (<b class="ui">Ctrl/⌘ + V</b>), and click 💾 <b class="ui">Save</b>. You don't need to deploy again.</p>
+    </li>
+    <li class="step">
+      <h3>Check the time zone</h3>
+      <p>Click the ⚙︎ <b class="ui">Project Settings</b> gear on the left. Under <b>Time zone</b>, pick your own time zone, so that 7:00 means 7:00 where you are.</p>
+    </li>
+    <li class="step">
+      <h3>Run it once</h3>
+      <p>Click <b class="ui">&lt;&gt; Editor</b> on the left. In the toolbar, change the function menu (it says <b>doGet</b>) to <b>setupMorningAlert</b>, then click <b class="ui">▶ Run</b>.</p>
+      <p>Google asks for permission again, this time to use your Calendar: <b class="ui">Review permissions</b> → your account → <b class="ui">Advanced</b> → <b class="ui">Go to MarkTasks (unsafe)</b> → <b class="ui">Allow</b>.</p>
+      <p class="tip">The log at the bottom should say “Morning alert is on.” Today's event appears in your Google Calendar right away.</p>
+    </li>
+    <li class="step">
+      <h3>Allow Calendar notifications on your iPhone</h3>
+      <p>iPhone <b class="ui">Settings</b> → <b class="ui">Notifications</b> → <b class="ui">Google Calendar</b> → <b class="ui">Allow Notifications</b> on.</p>
+    </li>
+  </ol>
+  <p class="tip">To turn it off later: run <b>stopMorningAlert</b> the same way.</p>
+
   <h2>Good to know</h2>
   <ul>
     <li>Open the Sheet anytime to see your tasks. You can edit cells or add rows by hand, and the app picks them up.</li>
     <li><b>Forgot your PIN?</b> Open the Sheet → <b class="ui">Extensions</b> → <b class="ui">Apps Script</b>. In the toolbar, choose the function <b>resetPin</b> and click <b class="ui">Run</b>. Then open the app, disconnect it in ⚙︎ settings, and connect again with a new PIN.</li>
-    <li>5 wrong PINs in a row locks the app for 15 minutes.</li>
+    <li>Each device asks for your PIN only once, then remembers it.</li>
   </ul>
 </main>
 <script>
-  document.getElementById('copyBtn').addEventListener('click', async () => {
-    const out = document.getElementById('copied');
+  document.querySelectorAll('.copy-code').forEach(btn => btn.addEventListener('click', async () => {
+    const out = btn.nextElementSibling;
     try {
       const code = await (await fetch('apps-script/Code.gs', { cache: 'no-store' })).text();
       await navigator.clipboard.writeText(code);
-      out.textContent = '✓ Copied — now paste it in the editor';
+      out.textContent = ' ✓ Copied — now paste it in the editor';
     } catch (e) {
-      out.innerHTML = 'Could not copy automatically. <a href="apps-script/Code.gs" target="_blank">Open the code</a>, select all and copy.';
+      out.innerHTML = ' Could not copy automatically. <a href="apps-script/Code.gs" target="_blank">Open the code</a>, select all and copy.';
     }
-  });
+  }));
 </script>
 </body>
 </html>

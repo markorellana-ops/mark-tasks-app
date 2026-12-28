@@ -3,6 +3,10 @@
  * Paste this whole file into Extensions → Apps Script of your MarkTasks Google Sheet,
  * then Deploy → New deployment → Web app (Execute as: Me, Who has access: Anyone).
  *
+ * Morning alert: after pasting, pick "setupMorningAlert" in the toolbar and press Run once.
+ * Every morning at 7:00 a Google Calendar event lists your tasks for the day, and the
+ * Google Calendar app on your phone alerts you.
+ *
  * Your tasks live only in this Sheet. The app can read or change them only
  * after your PIN is entered. Forgot your PIN? In the Apps Script editor pick
  * the function "resetPin" from the toolbar and press Run, then set a new PIN in the app.
@@ -224,6 +228,68 @@ function writeCategories(sheet, list) {
   const last = sheet.getLastRow();
   if (last > 1) sheet.getRange(2, 1, last - 1, 1).clearContent();
   sheet.getRange(2, 1, list.length, 1).setValues(list.map(c => [c]));
+}
+
+/* ---------------- Morning alert (Google Calendar) ---------------- */
+
+const ALERT_HOUR = 7;                 // 7:00 AM, in this project's time zone
+const APP_URL = 'https://markorellana-ops.github.io/mark-tasks-app/';
+const URG_ICON = { 1: '🔴', 2: '🟠', 3: '⚪', 4: '⚫' };
+
+/** Run this once from the editor (toolbar → setupMorningAlert → Run). Safe to run again. */
+function setupMorningAlert() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'morningAlert')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('morningAlert').timeBased().everyDays(1).atHour(ALERT_HOUR - 2).create(); // runs 5–6 AM
+  const n = morningAlert();
+  Logger.log('Morning alert is on. Today\'s event lists ' + n + ' task(s). Time zone: ' + Session.getScriptTimeZone());
+}
+
+/** Turn the morning alert off. */
+function stopMorningAlert() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'morningAlert')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+  removeLastAlertEvent();
+  Logger.log('Morning alert is off.');
+}
+
+function morningAlert() {
+  const tz = Session.getScriptTimeZone();
+  const today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const { tasksSheet } = ensureSheets();
+  const due = readTasks(tasksSheet)
+    .filter(t => t.status === 'open' && (t.top3 || (t.due_date && t.due_date <= today)))   // late ones count as today
+    .sort((a, b) => (b.top3 - a.top3) || (a.urgency - b.urgency) || a.title.localeCompare(b.title));
+
+  removeLastAlertEvent();
+  if (!due.length) return 0;                                   // nothing due: no event, no alert
+
+  const critical = due.filter(t => t.urgency === 1).length;
+  const title = 'MarkTasks: ' + due.length + ' task' + (due.length === 1 ? '' : 's') + ' today' +
+    (critical ? ' (' + critical + ' critical)' : '');
+  const lines = due.map(t => {
+    const extra = [t.category, t.company].filter(Boolean).join(' · ');
+    return (t.top3 ? '★ ' : '') + URG_ICON[t.urgency] + ' ' + t.title + (extra ? '  —  ' + extra : '');
+  });
+  const start = Utilities.parseDate(today + ' ' + ('0' + ALERT_HOUR).slice(-2) + ':00', tz, 'yyyy-MM-dd HH:mm');
+  const end = new Date(start.getTime() + 15 * 60000);
+  const ev = CalendarApp.getDefaultCalendar().createEvent(title, start, end, {
+    description: lines.join('\n') + '\n\nOpen MarkTasks: ' + APP_URL,
+  });
+  ev.removeAllReminders();
+  ev.addPopupReminder(0);                                      // phone alert at 7:00
+  if (critical) ev.setColor(CalendarApp.EventColor.RED);
+  props().setProperty('ALERT_EVENT_ID', ev.getId());
+  return due.length;
+}
+
+function removeLastAlertEvent() {
+  const id = props().getProperty('ALERT_EVENT_ID');
+  if (!id) return;
+  try { const ev = CalendarApp.getDefaultCalendar().getEventById(id); if (ev) ev.deleteEvent(); } catch (e) {}
+  props().deleteProperty('ALERT_EVENT_ID');
 }
 
 /* ---------------- Helpers ---------------- */
