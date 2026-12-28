@@ -43,7 +43,6 @@
   <nav class="tabs" id="tabs">
     <button data-view="today" class="active">Today</button>
     <button data-view="upcoming">Upcoming</button>
-    <button data-view="overdue">Overdue</button>
     <button data-view="all">All</button>
     <button data-view="done">Done</button>
   </nav>
@@ -136,10 +135,7 @@
       <div class="sheet-section">Google Sheet</div>
       <div id="cloudOn" hidden>
         <p class="hint" id="cloudStatus">Connected.</p>
-        <div class="grid2">
-          <button class="btn" id="syncNowBtn" type="button">Sync now</button>
-          <button class="btn" id="lockNowBtn" type="button">Lock now</button>
-        </div>
+        <button class="btn block" id="syncNowBtn" type="button">Sync now</button>
         <a class="btn block center" id="openSheetBtn" target="_blank" rel="noopener">Open my Google Sheet</a>
         <button class="btn block muted" id="disconnectBtn" type="button">Disconnect this device</button>
       </div>

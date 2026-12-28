@@ -165,7 +165,7 @@ const Store = {
 const state = {
   tasks: Store.load('tasks.v1', []),
   categories: Store.load('categories.v1', DEFAULT_CATEGORIES.slice()),
-  view: Store.load('ui.view', 'today'),
+  view: ['today', 'upcoming', 'all', 'done'].includes(Store.load('ui.view', 'today')) ? Store.load('ui.view', 'today') : 'today',
   filter: 'all',
   sort: Store.load('ui.sort', 'smart'),
 };
@@ -174,10 +174,15 @@ const persistCategories = () => Store.save('categories.v1', state.categories);
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
+const DEFAULT_CATEGORY = 'Work';
+function defaultCategory() {
+  return state.categories.includes(DEFAULT_CATEGORY) ? DEFAULT_CATEGORY : (state.categories[0] || 'Personal');
+}
+
 function newTask(fields) {
   const now = new Date().toISOString();
   return {
-    id: uid(), title: '', notes: '', category: state.categories[0] || 'Personal', company: '',
+    id: uid(), title: '', notes: '', category: defaultCategory(), company: '',
     urgency: 3, input_date: todayStr(), due_date: '', status: 'open', completed_at: '',
     repeat_rule: '', top3: false, subtasks: [], attachments: [], updated_at: now,
     ...fields,
@@ -281,7 +286,7 @@ const section = (title, items) => items.length
   ? `${title ? `<div class="section-title">${title}</div>` : ''}<ul class="rows">${items.map(taskRow).join('')}</ul>` : '';
 
 const EMPTY = {
-  today: ['Nothing for today', 'Tasks due today, overdue tasks and your Top 3 show here.'],
+  today: ['Nothing for today', 'Tasks due today and your Top 3 show here. Unfinished tasks move to today by themselves.'],
   upcoming: ['Nothing upcoming', 'Tasks with a future due date show here.'],
   overdue: ['All caught up', 'No overdue tasks.'],
   all: ['No tasks yet', 'Tap + to add your first task.'],
@@ -307,13 +312,27 @@ function render() {
   } else if (state.view === 'today') {
     const top = list.filter(t => t.top3);
     const rest = list.filter(t => !t.top3);
-    html = section('★ Top 3', top) + section('Due today & overdue', rest);
+    html = section('★ Top 3', top) + section('Due today', rest);
   } else {
     html = section('', list);
   }
   $('#list').innerHTML = html;
   $('#list').querySelectorAll('.row').forEach(attachSwipe);
 }
+
+/* ---------- Unfinished tasks move to today ---------- */
+let rolledDay = '';
+function rollOverdue(silent) {
+  const today = todayStr();
+  const late = state.tasks.filter(t => t.status === 'open' && t.due_date && t.due_date < today);
+  late.forEach(t => updateTask(t.id, { due_date: today }));
+  rolledDay = today;
+  if (late.length && !silent) toast(`${late.length} unfinished task${late.length === 1 ? '' : 's'} moved to today`);
+  return late.length;
+}
+setInterval(() => {                          // app left open past midnight
+  if (rolledDay && rolledDay !== todayStr() && (Cloud.mode !== 'cloud' || Cloud.token)) { rollOverdue(); render(); }
+}, 60000);
 
 /* ---------- Toast ---------- */
 let toastTimer;
@@ -436,7 +455,7 @@ function syncCompanyVisibility() {
 function openEditor(id) {
   editingId = id || null;
   const t = id ? state.tasks.find(x => x.id === id)
-               : newTask({ category: state.filter !== 'all' ? state.filter : (state.categories[0] || 'Personal') });
+               : newTask({ category: state.filter !== 'all' ? state.filter : defaultCategory() });
   draft = { urgency: t.urgency, top3: t.top3 };
 
   const cats = state.categories.includes(t.category) ? state.categories : [...state.categories, t.category];
@@ -644,12 +663,12 @@ if ('serviceWorker' in navigator) {
 /* ============================================================
    Google Sheet sync + PIN lock  (Phase 2)
    ============================================================ */
-const LOCK_AFTER_MS = 5 * 60 * 1000;      // lock again after 5 minutes in the background
 const Cloud = {
   mode: Store.load('cfg.mode', ''),       // 'cloud' | 'local' | '' (not chosen yet)
   url: Store.load('cfg.url', ''),
   sheetUrl: Store.load('cfg.sheetUrl', ''),
   pinLen: Store.load('cfg.pinLen', 0),
+  pin: Store.load('cfg.pin', ''),          // remembered so you never have to type it again on this device
   queue: Store.load('sync.queue', []),
   token: null, inflight: false, timer: null, hiddenAt: 0, lastSync: null,
 };
@@ -699,7 +718,7 @@ async function syncNow() {
   try {
     const r = await api({ action: 'sync', token: Cloud.token, ops: sending });
     if (!r.ok) {
-      if (r.error === 'locked') { lockApp('Session ended — enter your PIN'); return; }
+      if (r.error === 'locked') { Cloud.token = null; Cloud.inflight = false; if (await silentLogin()) scheduleSync(100); return; }
       throw new Error(r.error);
     }
     Cloud.queue = Cloud.queue.filter(o => !sending.includes(o));
@@ -708,6 +727,7 @@ async function syncNow() {
     state.categories = r.categories;
     applyOps(Cloud.queue);                 // keep changes made while this sync was running
     persistTasks(); persistCategories();
+    rollOverdue();                         // tasks another device left behind
     if (r.sheetUrl) { Cloud.sheetUrl = r.sheetUrl; Store.save('cfg.sheetUrl', r.sheetUrl); }
     Cloud.lastSync = new Date();
     if (state.filter !== 'all' && !state.categories.includes(state.filter)) state.filter = 'all';
@@ -732,13 +752,44 @@ function setSyncStatus(s) {
   if (s === 'saved') syncDotTimer = setTimeout(() => (el.textContent = ''), 2500);
 }
 
-/* ---------- Lock screen ---------- */
+/* ---------- Quiet sign-in with the remembered PIN ---------- */
+let signingIn = null;
+function silentLogin() {
+  if (!Cloud.pin) { lockApp(); return Promise.resolve(false); }
+  if (signingIn) return signingIn;
+  signingIn = (async () => {
+    try {
+      const r = await api({ action: 'login', pin: Cloud.pin });
+      if (r.ok) { Cloud.token = r.token; return true; }
+      if (r.error === 'wrong_pin' || r.error === 'not_setup') {      // PIN was changed or reset in the Sheet
+        Cloud.pin = ''; Store.save('cfg.pin', '');
+        lockApp(r.error === 'not_setup' ? 'Your PIN was reset — create it again in ⚙︎ → Disconnect, then connect.' : 'Your PIN changed — enter it once');
+      } else {
+        setSyncStatus('offline'); scheduleRetryLogin();
+      }
+      return false;
+    } catch (e) {
+      setSyncStatus('offline'); scheduleRetryLogin();
+      return false;
+    } finally {
+      signingIn = null;
+    }
+  })();
+  return signingIn;
+}
+let retryLoginTimer;
+function scheduleRetryLogin() {
+  clearTimeout(retryLoginTimer);
+  retryLoginTimer = setTimeout(async () => { if (!Cloud.token && await silentLogin()) syncNow(); }, 15000);
+}
+
+/* ---------- PIN screen (only when this device doesn't know the PIN yet) ---------- */
 function lockApp(msg) {
   Cloud.token = null;
   clearTimeout(Cloud.timer);
   document.querySelectorAll('.overlay').forEach(o => (o.hidden = true));
   $('#list').innerHTML = '';
-  $('#lockMsg').textContent = msg || 'Enter your PIN';
+  $('#lockMsg').textContent = msg || 'Enter your PIN one last time — this device will remember it';
   $('#lockPin').value = '';
   $('#lock').hidden = false;
   setTimeout(() => $('#lockPin').focus(), 100);
@@ -765,6 +816,7 @@ async function tryUnlock() {
     if (r.ok) {
       Cloud.token = r.token;
       if (pin.length !== Cloud.pinLen) { Cloud.pinLen = pin.length; Store.save('cfg.pinLen', pin.length); }
+      Cloud.pin = pin; Store.save('cfg.pin', pin);
       $('#lock').hidden = true;
       render();
       syncNow();
@@ -840,6 +892,7 @@ $('#setupForm').addEventListener('submit', async e => {
     Cloud.sheetUrl = r.sheetUrl || '';
     Store.save('cfg.mode', 'cloud'); Store.save('cfg.url', url);
     Store.save('cfg.pinLen', pin.length); Store.save('cfg.sheetUrl', Cloud.sheetUrl);
+    Cloud.pin = pin; Store.save('cfg.pin', pin);
 
     // Move everything already on this device into the Sheet (newest change wins on the Sheet side).
     Cloud.queue = state.tasks.map(t => ({ type: 'upsert', task: { ...t } }));
@@ -875,13 +928,12 @@ function renderCloudSettings() {
   }
 }
 $('#syncNowBtn').addEventListener('click', async () => { await syncNow(); renderCloudSettings(); toast('Synced'); });
-$('#lockNowBtn').addEventListener('click', () => lockApp());
 $('#connectBtn').addEventListener('click', showSetup);
 $('#disconnectBtn').addEventListener('click', () => {
   const waiting = Cloud.queue.length ? `\n\n${Cloud.queue.length} change(s) have not reached the Sheet yet and will stay on this device only.` : '';
   if (!confirm('Disconnect this device from your Google Sheet? Your tasks stay safe in the Sheet.' + waiting)) return;
-  Cloud.mode = 'local'; Cloud.token = null; Cloud.queue = [];
-  Store.save('cfg.mode', 'local'); saveQueue();
+  Cloud.mode = 'local'; Cloud.token = null; Cloud.queue = []; Cloud.pin = '';
+  Store.save('cfg.mode', 'local'); Store.save('cfg.pin', ''); saveQueue();
   closeOverlay($('#settings'));
   setSyncStatus('');
   render();
@@ -890,18 +942,20 @@ $('#disconnectBtn').addEventListener('click', () => {
 /* ---------- App lifecycle ---------- */
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { Cloud.hiddenAt = Date.now(); return; }
-  if (Cloud.mode === 'cloud' && Cloud.token && Date.now() - Cloud.hiddenAt > LOCK_AFTER_MS && Cloud.hiddenAt) {
-    lockApp();
-    return;
-  }
-  if (Cloud.token) syncNow();             // pick up changes made on other devices
+  if (Cloud.mode !== 'cloud') { rollOverdue(); render(); return; }
+  if (Cloud.token) syncNow();             // pick up changes made on other devices (also moves late tasks)
+  else if ($('#lock').hidden) silentLogin().then(ok => ok && syncNow());
   if ($('#lock').hidden) render();        // dates may have changed
 });
 window.addEventListener('online', () => { if (Cloud.token) syncNow(); });
 
-function init() {
-  if (Cloud.mode === 'cloud') lockApp();
-  else if (Cloud.mode === 'local') render();
+async function init() {
+  if (Cloud.mode === 'cloud') {
+    if (!Cloud.pin) { lockApp(); return; }
+    render();                              // show the saved copy right away
+    setSyncStatus('saving');
+    if (await silentLogin()) syncNow();
+  } else if (Cloud.mode === 'local') { rollOverdue(); render(); }
   else { render(); showSetup(); }
 }
 init();
