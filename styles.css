@@ -262,3 +262,21 @@ h1 { font-size: 32px; margin: 0; letter-spacing: -.02em; }
 @keyframes shake { 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
 .link.small { font-size: 15px; color: var(--muted); margin-top: 6px; }
 .more-btn { display: inline-block; margin-top: 16px; }
+
+/* Search + counts */
+.view-count { font-size: 20px; font-weight: 600; color: var(--muted); }
+.search { position: relative; margin-top: 10px; }
+.search input {
+  width: 100%; min-height: 42px; border: 0; border-radius: 12px; background: var(--card);
+  padding: 9px 40px 9px 38px; font-size: 17px; box-shadow: var(--shadow);
+  -webkit-appearance: none; appearance: none;
+}
+.search input:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+.search-icon { position: absolute; left: 12px; top: 12px; color: var(--muted); pointer-events: none; }
+.search-clear {
+  position: absolute; right: 6px; top: 6px; width: 30px; height: 30px; border: 0; border-radius: 50%;
+  background: var(--line); color: var(--muted); font-size: 13px; line-height: 30px; padding: 0;
+}
+mark { background: #ffe066; color: #000; border-radius: 3px; padding: 0 1px; }
+@media (prefers-color-scheme: dark) { mark { background: #b38f00; color: #fff; } }
+.t-snippet { font-size: 14px; color: var(--muted); margin-top: 3px; word-break: break-word; }

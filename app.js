@@ -167,6 +167,7 @@ const state = {
   categories: Store.load('categories.v1', DEFAULT_CATEGORIES.slice()),
   view: ['today', 'upcoming', 'all', 'done'].includes(Store.load('ui.view', 'today')) ? Store.load('ui.view', 'today') : 'today',
   filter: 'all',
+  query: '',
   sort: Store.load('ui.sort', 'smart'),
 };
 const persistTasks = () => Store.save('tasks.v1', state.tasks);
@@ -256,7 +257,47 @@ function renderTabs() {
   });
 }
 
+/* ---------- Search ---------- */
+const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const queryWords = () => fold(state.query).split(/\s+/).filter(Boolean);
+function matchesQuery(t, words) {
+  const hay = fold([t.title, t.notes, t.company, t.category, (t.subtasks || []).map(s => s.text || s).join(' ')].join(' \n '));
+  return words.every(w => hay.includes(w));
+}
+function searchTasks() {
+  const words = queryWords();
+  return state.tasks.filter(t => matchesQuery(t, words));
+}
+// Wrap the matching words in <mark>, escaping everything else.
+function highlight(text, words) {
+  if (!words.length || !text) return esc(text);
+  const src = String(text);
+  const f = fold(src);
+  if (f.length !== src.length) return esc(src);              // unusual characters: skip highlighting
+  const hits = [];
+  words.forEach(w => { let i = f.indexOf(w); while (i >= 0) { hits.push([i, i + w.length]); i = f.indexOf(w, i + w.length); } });
+  if (!hits.length) return esc(src);
+  hits.sort((a, b) => a[0] - b[0]);
+  let out = '', pos = 0;
+  hits.forEach(([s, e]) => { if (s < pos) return; out += esc(src.slice(pos, s)) + '<mark>' + esc(src.slice(s, e)) + '</mark>'; pos = e; });
+  return out + esc(src.slice(pos));
+}
+// When the match is only in the notes, show the bit of notes around it.
+function noteSnippet(t, words) {
+  if (!words.length || !t.notes) return '';
+  const ft = fold(t.title);
+  if (words.every(w => ft.includes(w))) return '';
+  const fn = fold(t.notes);
+  const w = words.find(x => fn.includes(x));
+  if (!w) return '';
+  const i = fn.indexOf(w);
+  const start = Math.max(0, i - 40), end = Math.min(t.notes.length, i + w.length + 60);
+  const piece = (start ? '…' : '') + t.notes.slice(start, end).replace(/\s+/g, ' ') + (end < t.notes.length ? '…' : '');
+  return `<div class="t-snippet">${highlight(piece, words)}</div>`;
+}
+
 function taskRow(t) {
+  const words = state.query ? queryWords() : [];
   const due = t.status === 'open' ? dueLabel(t.due_date) : null;
   const meta = [];
   if (t.urgency <= 2) meta.push(`<span class="urg-tag u${t.urgency}">${URG[t.urgency].label}</span>`);
@@ -275,8 +316,8 @@ function taskRow(t) {
     <div class="swipe-bg"><span class="bg-done">✓ Done</span><span class="bg-snooze">Snooze ⏰</span></div>
     <div class="card ${cls}">
       <div class="card-main">
-        <div class="t-title">${esc(t.title)}</div>
-        <div class="t-meta">${meta.join('')}</div>
+        <div class="t-title">${highlight(t.title, words)}</div>
+        ${noteSnippet(t, words)}<div class="t-meta">${meta.join('')}</div>
       </div>${star}
     </div>
   </li>`;
@@ -294,14 +335,31 @@ const EMPTY = {
 };
 
 function render() {
-  $('#viewTitle').textContent = VIEW_TITLES[state.view];
+  const searching = !!state.query.trim();
+  $('#viewTitle').textContent = searching ? 'Search' : VIEW_TITLES[state.view];
+  $('#chips').hidden = searching;
+  $('#searchClear').hidden = !state.query;
   $('#sortSelect').value = state.sort;
   $('#sortLabel').textContent = $('#sortSelect').selectedOptions[0].text.replace(' sort', '');
   $('#sortSelect').parentElement.hidden = state.view === 'done';
   renderChips();
   renderTabs();
 
+  if (searching) {
+    const found = searchTasks().sort(SORTS[state.sort]);
+    const open = found.filter(t => t.status === 'open');
+    const done = found.filter(t => t.status === 'done')
+      .sort((a, b) => String(b.completed_at).localeCompare(String(a.completed_at)));
+    $('#viewCount').textContent = found.length;
+    $('#list').innerHTML = found.length
+      ? section(`${open.length} open`, open) + section(`${done.length} done`, done)
+      : `<div class="empty"><b>No tasks match “${esc(state.query.trim())}”</b>Searched titles, notes, companies and categories of all ${state.tasks.length} tasks.</div>`;
+    $('#list').querySelectorAll('.row').forEach(attachSwipe);
+    return;
+  }
+
   const list = tasksForView(state.view);
+  $('#viewCount').textContent = list.length || '';
   let html;
   if (!list.length) {
     const [h, p] = EMPTY[state.view];
@@ -634,6 +692,7 @@ $('#tabs').addEventListener('click', e => {
   if (!b) return;
   state.view = b.dataset.view;
   Store.save('ui.view', state.view);
+  state.query = ''; $('#searchInput').value = '';
   render();
   window.scrollTo(0, 0);
 });
@@ -649,6 +708,17 @@ $('#list').addEventListener('click', e => {
   if (s) toggleTop3(s.dataset.star);
 });
 $('#addBtn').addEventListener('click', () => openEditor(null));
+
+let searchTimer;
+$('#searchInput').addEventListener('input', e => {
+  state.query = e.target.value;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { render(); window.scrollTo(0, 0); }, 120);
+});
+$('#searchInput').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });   // hide keyboard
+$('#searchClear').addEventListener('click', () => {
+  state.query = ''; $('#searchInput').value = ''; render();
+});
 
 
 
